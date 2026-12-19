@@ -406,9 +406,12 @@ public:
     int note = -1, channel = 0, branch = 0;
     uint64_t age = 0;
     float frozenBend = 0;
+    uint32_t ownRng = 0x9E3779B9u; // detune draws for notes started below atonality 50
 
+    // layeredVoice: detunes by atonality (layered bulb). morphMul: how much of the MORPH control this voice follows
+    // (the velocity bulb's blend fraction, else 1)
     void start (int midi, int ch, int br, float vel, const Genome& g, const Controls& c, const Settings& s, float sampleRate,
-                uint32_t& rng, float glideFrom, float layerCents, float morph = -1)
+                uint32_t& rng, float glideFrom, bool layeredVoice, float morphMul = 1)
     {
         // a sounding voice taken over (voice steal, mono retrigger) keeps its phases, filters and decimator and
         // ramps from its current level, so it does not click; a free voice starts exactly as before
@@ -420,16 +423,53 @@ public:
         note = midi;
         channel = ch;
         branch = br;
-        if (morph < 0) morph = c.morph;
-        const int next = (br + 1) % NB; // the branch MORPH blends towards
-        p = branchParams (g, c, br, morph);
-        const float a = c.atonality / 100;
-        tune = c.tuning * 100 + layerCents;
-        if (a > 0.5f) tune += (rand (rng) * 2 - 1) * (a - 0.5f) * 100;
-        masterTune = s.masterTune;
+        velocity = vel;
+        layered = layeredVoice;
+        morphScale = morphMul;
+        // the shared stream only when atonality detunes now (so the noise of every other patch stays the same), else the
+        // voice's own, so turning atonality up while the note sounds detunes it too
+        detune = rand (c.atonality / 100 > 0.5f ? rng : ownRng) * 2 - 1;
         targetSemi = float (midi);
         semi = glideFrom >= 0 ? glideFrom : targetSemi;
         setGlide (c.glide);
+        configure (g, c, s);
+
+        shHold = shB = 0;
+        mod = modEnv = modAtkS > 0 ? 0.0f : 1.0f;
+        modShT = 0;
+        t = tAll = 0;
+        if (steal)
+            amp = ampStart = amp * fade;
+        else
+        {
+            phA = phB = phL = phS = 0;
+            amp = ampStart = 0;
+            f1 = {};
+            f2 = {};
+            f3 = {};
+            f4 = {};
+            nLp = nSlow = 0;
+            glNow = gl;
+            grNow = gr;
+        }
+        fade = 1;
+        releasing = false;
+        active = held = true;
+        frozenBend = 0;
+    }
+
+    // everything a note derives from the genome and the controls; called at the note's start and again whenever a
+    // control or gene moves while it sounds, so sliders act in real time. It keeps phases, filters and envelope levels
+    void configure (const Genome& g, const Controls& c, const Settings& s)
+    {
+        const int midi = note, br = branch;
+        const float vel = velocity, morph = c.morph * morphScale;
+        const int next = (br + 1) % NB; // the branch MORPH blends towards
+        p = branchParams (g, c, br, morph);
+        const float a = c.atonality / 100;
+        tune = c.tuning * 100 + (layered ? g.off[size_t (br)] / 0.18f * a * 25 : 0.0f); // layers detune by atonality even at length 0
+        if (a > 0.5f) tune += detune * (a - 0.5f) * 100;
+        masterTune = s.masterTune;
 
         const float velEff = 1 - c.velSens / 100 * (1 - vel);
         const float modVelAmt = clamp01 ((p[modVel] - 0.1f) / 0.9f);
@@ -502,27 +542,6 @@ public:
         lfoBal = (p[lfoBalance] - 0.5f) * 2.0f;
         modBAmt = (p[modB] - 0.5f) * 2.0f;
         holdBAmt = std::max (0.0f, p[holdB] - 0.5f) * 2.0f;
-
-        shHold = shB = 0;
-        mod = modEnv = modAtkS > 0 ? 0.0f : 1.0f;
-        modShT = 0;
-        t = tAll = 0;
-        if (steal)
-            amp = ampStart = amp * fade;
-        else
-        {
-            phA = phB = phL = phS = 0;
-            amp = ampStart = 0;
-            f1 = {};
-            f2 = {};
-            f3 = {};
-            f4 = {};
-            nLp = nSlow = 0;
-        }
-        fade = 1;
-        releasing = false;
-        active = held = true;
-        frozenBend = 0;
     }
 
     void setGlide (float seconds) { glideCoef = seconds > 0 ? 1 - std::exp (-1.0f / (seconds / 3 * sr)) : 1.0f; }
@@ -554,6 +573,8 @@ public:
         const float fmIndex = std::pow (clamp01 (p[fm] + live.fmAdd), 2.0f) * 10;
         const float lfoA = clamp01 (p[lfoAmt] + live.lfoAdd), lfoCents = lfoA * lfoA * 100 * (1 - trem) * (1 - 0.5f * lfoBal), tremDepth = lfoA * trem * 0.5f * (1 + 0.5f * lfoBal);
         const float fltT = p[fltType];
+        // pan glides to its target over the block, so a moving control does not click
+        const float glStep = (gl - glNow) / float (n), grStep = (gr - grNow) / float (n);
 
         for (int s = 0; s < n * os; ++s)
         {
@@ -649,11 +670,15 @@ public:
             }
             if (ready)
             {
-                L[s >> osStages] += d * gl;
-                R[s >> osStages] += d * gr;
+                glNow += glStep;
+                grNow += grStep;
+                L[s >> osStages] += d * glNow;
+                R[s >> osStages] += d * grNow;
             }
         }
 
+        glNow = gl;
+        grNow = gr;
         if ((releasing && amp < 1e-5f) || (oneShotEnd > 0 && t > oneShotEnd) || (fade < 1e-4f) || ! std::isfinite (f1.ic1 + f1.ic2 + f2.ic1 + f3.ic1 + f4.ic1))
             active = false;
     }
@@ -676,6 +701,8 @@ private:
     float spreadAmt = 0, spreadMul = 1, driveGain = 1, k = 1, modCoef = 0, modAtkS = 0, mod = 1, modEnv = 1, modShS = 0, modShT = 0, modScale = 1;
     float decCoef = 0, relCoef = 0, sus = 0, peak = 0, amp = 0, ampStart = 0, fade = 1, fadeCoef = 1, loopS = 0;
     float driveRoot = 1, osRoot = 1, keyAmt = 0, keyFixed = 1, cutoffMul = 1, fltEnv6 = 0; // per-note constants of the sample loop
+    float velocity = 1, morphScale = 1, detune = 0, glNow = 0.7f, grNow = 0.7f;
+    bool layered = false;
     float atkS = 1, oneShotEnd = -1, gl = 0.7f, gr = 0.7f, phA = 0, phB = 0, phL = 0, phS = 0, t = 0, tAll = 0;
     float shMix = 0, shHold = 0, ringAmt = 0, foldAmt = 0;
     float pitchACents = 0, fmModAmt = 0, mixModAmt = 0, noiseBAmt = 0, shaperAmt = 0;
@@ -691,6 +718,8 @@ public:
     {
         Tables::get(); // build the wavetables here, not on the audio thread at the first note
         sr = sampleRate; for (auto& v : voices) v.active = false; stack.clear();
+        for (size_t i = 0; i < voices.size(); ++i) voices[i].ownRng = 0x9E3779B9u * uint32_t (i + 1);
+        configured = false;
     }
 
     // forcedBranch >= 0: a note played on the UI, which names its branch directly
@@ -700,10 +729,9 @@ public:
         float frac = 0;
         const int nb = forcedBranch >= 0 ? (brs[0] = forcedBranch, 1) : branchesFor (midi, int (vel * 127), g, c, brs, &frac);
         // velocity bulb: MORPH blends by where the velocity sits between two branches (at 0 it steps as before)
-        const float morph = c.bulbMode == bulbVelocity && forcedBranch < 0 ? frac * c.morph : c.morph;
+        const float morphMul = c.bulbMode == bulbVelocity && forcedBranch < 0 ? frac : 1.0f;
         if (nb == 0) return;
         const bool layered = c.bulbMode == bulbLayered && forcedBranch < 0;
-        const float a = c.atonality / 100;
 
         if (c.voiceMode != voicePoly)
         {
@@ -720,7 +748,7 @@ public:
             for (int j = nb; j < MAXV; ++j) // fewer layers than before: fade the extra voices out instead of cutting them
                 if (voices[size_t (j)].active && voices[size_t (j)].held) voices[size_t (j)].release (0.015f, bend[size_t (voices[size_t (j)].channel)]);
             for (int j = 0; j < nb; ++j)
-                voices[size_t (j)].start (midi, ch, brs[size_t (j)], vel, g, c, s, sr, rng, from, layered ? layerCents (g, brs[size_t (j)], a) : 0.0f, morph),
+                voices[size_t (j)].start (midi, ch, brs[size_t (j)], vel, g, c, s, sr, rng, from, layered, morphMul),
                 voices[size_t (j)].age = ++clock;
             lastNote = midi;
             return;
@@ -735,7 +763,7 @@ public:
         for (int j = 0; j < nb; ++j)
         {
             Voice* pick = oldestOrFree (limit);
-            pick->start (midi, ch, brs[size_t (j)], vel, g, c, s, sr, rng, from, layered ? layerCents (g, brs[size_t (j)], a) : 0.0f, morph);
+            pick->start (midi, ch, brs[size_t (j)], vel, g, c, s, sr, rng, from, layered, morphMul);
             pick->age = ++clock;
         }
         lastNote = midi;
@@ -759,6 +787,20 @@ public:
         }
         for (auto& v : voices)
             if (v.active && v.held && v.note == midi && v.channel == ch) v.release (rel, bend[size_t (v.channel)]);
+    }
+
+    // call once per block before render: when a gene or control moved, every sounding voice takes it up at once
+    void update (const Genome& g, const Controls& c, const Settings& s)
+    {
+        if (configured && g.dir == lastG.dir && g.off == lastG.off && g.gain == lastG.gain && g.lock == lastG.lock
+            && sameSound (c, lastC) && s.masterTune == lastTune)
+            return;
+        configured = true;
+        lastG = g;
+        lastC = c;
+        lastTune = s.masterTune;
+        for (auto& v : voices)
+            if (v.active) v.configure (g, c, s);
     }
 
     void allOff() { stack.clear(); for (auto& v : voices) if (v.active) v.release (0.015f, 0); }
@@ -800,9 +842,6 @@ public:
 private:
     bool monoActive() const { return voices[0].active; }
 
-    // layers detune by atonality even at length 0, each branch its own fixed direction
-    static float layerCents (const Genome& g, int br, float a) { return g.off[size_t (br)] / 0.18f * a * 25; }
-
     // a free voice while under the limit, else the quietest released voice, else the oldest held one
     Voice* oldestOrFree (int limit)
     {
@@ -821,7 +860,19 @@ private:
         return quietest != nullptr ? quietest : oldest != nullptr ? oldest : &voices[0];
     }
 
+    // the controls a sounding voice derives its sound from (voice and bulb modes only pick voices and branches)
+    static bool sameSound (const Controls& a, const Controls& b)
+    {
+        return a.base == b.base && a.len == b.len && a.tuning == b.tuning && a.effect == b.effect && a.atonality == b.atonality
+            && a.velSens == b.velSens && a.wheel == b.wheel && a.wheelScale == b.wheelScale && a.wheelTarget == b.wheelTarget
+            && a.morph == b.morph && a.tempoSync == b.tempoSync && a.bpm == b.bpm;
+    }
+
     float sr = 48000;
+    Genome lastG;
+    Controls lastC;
+    float lastTune = 440;
+    bool configured = false;
     uint32_t rng = 0x5EED1E55u;
     uint64_t clock = 0;
     int lastNote = -1;

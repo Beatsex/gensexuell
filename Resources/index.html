@@ -519,7 +519,7 @@ footer{display:grid;grid-template-columns:260px minmax(0,1fr) 340px;border-top:1
     Performance → seed plays your recording with gensexuell's sound · Live input follows a sidechain in real time.<br>
     Runs entirely on this computer · no cloud · no account · it makes sounds, never songs.<br>
     Grain FX from grainsexuell · sound → seed: a neural net guesses, four strands refine.<br>
-    Free software under the GNU AGPL v3 · the source comes with the installer (gensexuell-0.5.0-source.zip).
+    Free software under the GNU AGPL v3 · the source comes with the installer (gensexuell-0.5.1-source.zip).
   </div>
 </dialog>
 
@@ -726,6 +726,7 @@ if(HOST){
     if(m.type==='state'){hostReady=true;netReady=!!m.net;if(m.s)Object.assign(S,m.s);S.midi={...MIDI_DEFAULT,...S.midi};applyParams(m.p);syncAll()}
     else if(m.type==='params'){if(performance.now()-uiTouch<400)return;applyParams(m.p);syncCtls();hud(false)}
     else if(m.type==='wheel')wheelLive=m.w;
+    else if(m.type==='shortcut')shortcut(m.k,m.shift);
     else if(m.type==='live'){
       const db=m.level>0?20*Math.log10(m.level):-90;
       $('liveMeter').style.width=clamp((db+70)/70)*100+'%';
@@ -1484,20 +1485,32 @@ function markStarted(){if(started)return;started=true;try{localStorage.setItem('
 $('keyboard').addEventListener('pointerdown',markStarted);$('bulbSvg').addEventListener('pointerdown',markStarted);
 $('helpLine').textContent=idleHelp();
 addEventListener('pointerover',e=>{const t=e.target.closest?.('[title]');$('helpLine').textContent=t&&!t.closest('dialog,#genesView,#fxView')?t.getAttribute('title'):idleHelp()});
+// Ctrl/Cmd shortcuts; true if `k` is one of ours. Also sent by the plugin while it holds the keyboard (see hostFocus)
+function shortcut(k,shift){
+  if(k==='z')shift?doRedo():doUndo();else if(k==='y')doRedo();
+  else if(k==='s')savePatch();else if(k==='o')openPatch();else if(k==='g')openGenes();
+  else return false;
+  return true;
+}
 addEventListener('keydown',e=>{
   if(e.target.matches('input[type=number],input[type=text],input[type=search],select'))return;
-  if(e.ctrlKey||e.metaKey){
-    const k=e.key.toLowerCase();
-    if(k==='z'){e.preventDefault();e.shiftKey?doRedo():doUndo()}else if(k==='y'){e.preventDefault();doRedo()}
-    else if(k==='s'){e.preventDefault();savePatch()}else if(k==='o'){e.preventDefault();openPatch()}else if(k==='g'){e.preventDefault();openGenes()}
-    return;
-  }
+  if(e.ctrlKey||e.metaKey){if(shortcut(e.key.toLowerCase(),e.shiftKey))e.preventDefault();return}
   if(!S.midi.computerKeys||e.repeat||e.altKey||document.querySelector('dialog[open]'))return;
   const i=KB.indexOf(e.key.toLowerCase());
   if(i<0)return;
   S.sel=i;hud(false);noteOn('k'+i,i);
 });
 addEventListener('keyup',e=>{const i=KB.indexOf(e.key.toLowerCase());if(i>=0)noteOff('k'+i)});
+// in the plugin the web view keeps the keyboard after a click, so the DAW's space bar would need a click into its
+// timeline first. After a click or drag the keyboard goes back to the plugin window, which passes it on to the host
+// (keeping our Ctrl shortcuts). Not while typing, in a dialog or menu, or when the computer keys play the branches
+const TYPING='input[type=text],input[type=search],input[type=number],textarea,select,[contenteditable]';
+function keyboardToHost(){
+  if(!HOST||S.midi.computerKeys||document.querySelector('dialog[open],:popover-open'))return;
+  const a=document.activeElement;if(a?.matches?.(TYPING))return;
+  a?.blur?.();native('hostFocus');
+}
+addEventListener('pointerup',e=>{if(!e.target.closest?.(TYPING))setTimeout(keyboardToHost,0)});
 
 function selfTest(){
   console.assert(JSON.stringify(seedParams(42))===JSON.stringify(seedParams(42)),'seed is deterministic');

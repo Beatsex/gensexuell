@@ -166,6 +166,34 @@ int main()
         check (e.activeVoices() == 3, "layered note starts one voice per layer");
     }
 
+    // ---- real time: a moved control reaches a note that already sounds
+    {
+        const Controls c0 = defaults();
+        auto run = [&] (bool move)
+        {
+            Engine e;
+            e.prepare (48000);
+            e.update (g, c0, s);
+            e.noteOn (1, 60, 0.9f, -1, g, c0, s);
+            play (e, g, c0, s, 10);
+            Controls c1 = c0;
+            if (move) { c1.base[cutoff] = 0.05f; c1.atonality = 90; }
+            e.update (g, c1, s);
+            return play (e, g, c1, s, 10);
+        };
+        const auto still = run (false), moved = run (true);
+        float d = 0;
+        for (size_t i = 0; i < still.size(); ++i) d = std::max (d, std::abs (still[i] - moved[i]));
+        check (d > 1e-3f, "a moved control changes a sounding note");
+        Engine a, b;
+        a.prepare (48000);
+        b.prepare (48000);
+        a.noteOn (1, 60, 0.9f, -1, g, c0, s);
+        b.noteOn (1, 60, 0.9f, -1, g, c0, s);
+        b.update (g, c0, s); // nothing moved: the note plays exactly as without the call
+        check (play (a, g, c0, s, 10) == play (b, g, c0, s, 10), "update without a change leaves the sound alone");
+    }
+
     // ---- voice modes and glide
     c = defaults();
     c.voiceMode = voiceMono;
