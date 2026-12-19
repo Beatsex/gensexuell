@@ -53,7 +53,7 @@ jobs:
           if [ "$RUNNER_OS" = "Windows" ]; then
             curl -sSL -o webview2.zip https://www.nuget.org/api/v2/package/Microsoft.Web.WebView2/1.0.3485.44
             mkdir -p libs/nuget/Microsoft.Web.WebView2.1.0.3485.44
-            unzip -q webview2.zip -d libs/nuget/Microsoft.Web.WebView2.1.0.3485.44
+            7z x -bd -y webview2.zip -olibs/nuget/Microsoft.Web.WebView2.1.0.3485.44 > /dev/null # the runner image has no unzip
           fi
 
       - name: Configure
