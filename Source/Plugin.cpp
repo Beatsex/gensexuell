@@ -558,6 +558,7 @@ public:
             liveNote = -1;
         }
         liveWas = live;
+        engine.update (audioGenome, c, s); // moved sliders reach the notes that are already sounding
 
         auto* L = buffer.getWritePointer (0);
         auto* R = buffer.getWritePointer (1);
@@ -1025,6 +1026,7 @@ public:
                    .withNativeFunction ("openMidi", [this] (auto&, auto done) { openFile ("*.seedmidi", std::move (done)); })
                    .withNativeFunction ("learn", [this] (auto& a, auto done) { proc.learning = paramIndex (a[0].toString()); done ({}); })
                    .withNativeFunction ("zoom", [this] (auto& a, auto done) { setZoom (float (a[0])); done ({}); })
+                   .withNativeFunction ("hostFocus", [this] (auto&, auto done) { focusHost(); done ({}); })
                    .withNativeFunction ("genoSet", [this] (auto& a, auto done) { done (genoSet (a[0])); })
                    .withNativeFunction ("genoRun", [this] (auto& a, auto done) { bool (a[0]) ? proc.search.resume() : proc.search.pause(); done ({}); })
                    .withNativeFunction ("genoRestart", [this] (auto& a, auto done) { genoRestart (int (a[0]), bool (a[1])); done ({}); })
@@ -1040,6 +1042,10 @@ public:
                    .withNativeFunction ("reveal", [] (auto& a, auto done) { File (a[0].toString()).revealToUser(); done ({}); }))
     {
         addAndMakeVisible (web);
+        // after a click the page hands the keyboard to this editor, which passes every key but its own shortcuts to
+        // the host: the space bar starts the DAW without clicking into its timeline first
+        setWantsKeyboardFocus (true);
+        web.setWantsKeyboardFocus (false);
         web.goToURL (WebBrowserComponent::getResourceProviderRoot());
         setResizable (true, true);
         setResizeLimits (640, 400, 2560, 1600);
@@ -1048,6 +1054,24 @@ public:
     }
 
     void resized() override { web.setBounds (getLocalBounds()); }
+
+    // the page's own shortcuts still work while the editor holds the keyboard; every other key goes on to the host
+    bool keyPressed (const KeyPress& key) override
+    {
+        const auto m = key.getModifiers();
+        const auto k = CharacterFunctions::toLowerCase ((juce_wchar) key.getKeyCode());
+        if (! m.isCommandDown() || m.isAltDown() || String ("zysog").indexOfChar (k) < 0) return false;
+        send ({ { "type", "shortcut" }, { "k", String::charToString (k) }, { "shift", m.isShiftDown() } });
+        return true;
+    }
+
+    // the web view keeps the keyboard after a click; give it back to the plugin window (and through it the host)
+    void focusHost()
+    {
+        if (! isShowing()) return;
+        if (auto* peer = getPeer()) peer->grabFocus();
+        grabKeyboardFocus();
+    }
 
 private:
     static std::optional<WebBrowserComponent::Resource> resource (const String& url)

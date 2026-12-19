@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- Sliders act in real time: moving ATONALITY, a gene, a branch length, MORPH, TUNING, the mod wheel or DAW automation changes the notes that are already sounding, not only the next one. Envelopes, phases and filters carry on, so nothing restarts or clicks.
+- The space bar reaches the DAW again after you change something in gensexuell: after a click or drag the plugin hands the keyboard back to the host (Ctrl/Cmd+Z, Y, S, O and G still work in the plugin). Not while you type in a text field, while a dialog or menu is open, or when PLAY BRANCHES WITH COMPUTER KEYS is on. Arrow keys no longer nudge a slider after you click it.
+
 ## 0.5.0
 
 - A preset browser inside the plugin: PRESETS… in the main menu and at the top of the patch menu opens the 355 factory presets by category, together with your own .seedling files from Documents\Seedling (in USER, or under the name of their folder). Click or ↑ ↓ to load, ← → to change category; ‹ › next to the patch name step through the category of the loaded preset. The factory presets are built into the plugin, so they work without the installer or the Presets folder.
