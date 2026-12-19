@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.5.1
 
 - Sliders act in real time: moving ATONALITY, a gene, a branch length, MORPH, TUNING, the mod wheel or DAW automation changes the notes that are already sounding, not only the next one. Envelopes, phases and filters carry on, so nothing restarts or clicks.
 - The space bar reaches the DAW again after you change something in gensexuell: after a click or drag the plugin hands the keyboard back to the host (Ctrl/Cmd+Z, Y, S, O and G still work in the plugin). Not while you type in a text field, while a dialog or menu is open, or when PLAY BRANCHES WITH COMPUTER KEYS is on. Arrow keys no longer nudge a slider after you click it.
