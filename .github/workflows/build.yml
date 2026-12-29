@@ -1,21 +1,42 @@
 # Builds, tests and packages gensexuell for Windows x64 and macOS (universal: Intel + Apple Silicon).
-# A tag push (or a manual run with a release tag) attaches the zips and the installer to that tag's GitHub release
+# A tag push (or a manual run with a release tag) attaches the Windows zip, the installers (setup.exe, macOS .pkg)
+# and the source zip to that tag's GitHub release
 # (a draft is created if none exists); other runs only build and test, they store nothing.
+# A branch is built once, by its pull request (which tests it merged into main); a release is built again by its tag.
 name: build
 
 on:
   push:
+    tags: ["v*"]
   pull_request:
+    paths-ignore: # nothing here is compiled or tested
+      - "**.md"
+      - "docs/**"
   workflow_dispatch:
     inputs:
       release_tag:
         description: "Attach the files to the release of this tag (e.g. v0.2.0); empty = build and test only"
         required: false
 
+# a new push to a pull request stops the run of the push before it; tag and manual runs are never stopped
+concurrency:
+  group: build-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 permissions:
   contents: write # release assets
 
 jobs:
+  # the engine test on its own (no JUCE needed), with address and undefined-behaviour checks
+  linux-sanitize:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - name: Engine test under ASan and UBSan
+        run: |
+          g++ -std=c++20 -O1 -g -fsanitize=address,undefined -fno-sanitize-recover=undefined -ISource -o EngineTest tests/EngineTest.cpp
+          ./EngineTest
+
   build:
     strategy:
       fail-fast: false
@@ -24,7 +45,7 @@ jobs:
           - name: windows-x64
             os: windows-2022
           - name: macos-universal
-            os: macos-14
+            os: macos-15
     name: ${{ matrix.name }}
     runs-on: ${{ matrix.os }}
     defaults:
@@ -42,7 +63,7 @@ jobs:
           if [ "$RUNNER_OS" = "Windows" ]; then
             curl -sSL -o webview2.zip https://www.nuget.org/api/v2/package/Microsoft.Web.WebView2/1.0.3485.44
             mkdir -p libs/nuget/Microsoft.Web.WebView2.1.0.3485.44
-            unzip -q webview2.zip -d libs/nuget/Microsoft.Web.WebView2.1.0.3485.44
+            7z x -bd -y webview2.zip -olibs/nuget/Microsoft.Web.WebView2.1.0.3485.44 > /dev/null # the runner image has no unzip
           fi
 
       - name: Configure
@@ -62,6 +83,16 @@ jobs:
       - name: Test
         run: ctest --test-dir build -C Release --output-on-failure
 
+      # both versions with this commit's benchmark, taking turns; information only, a shared runner is too noisy for a limit
+      - name: Speed on Apple Silicon against main
+        if: runner.os == 'macOS'
+        run: |
+          git fetch --depth 1 origin main
+          mkdir -p bench/main && git archive FETCH_HEAD Source | tar -x -C bench/main
+          clang++ -std=c++20 -O3 -Ibench/main/Source -ISource -o bench/old tools/Bench.cpp
+          clang++ -std=c++20 -O3 -ISource -o bench/new tools/Bench.cpp
+          for i in 1 2 3; do echo "== main"; bench/old; echo "== this commit"; bench/new; done
+
       - name: Validate AU
         if: runner.os == 'macOS'
         run: |
@@ -76,9 +107,11 @@ jobs:
           OUT="gensexuell-beta-${VERSION}-${{ matrix.name }}"
           A=build/Seedling_artefacts/Release
           mkdir -p "$OUT"
-          cp installer/README.txt LICENSE THIRD-PARTY-LICENSES.txt "$OUT/"
+          cp LICENSE THIRD-PARTY-LICENSES.txt "$OUT/"
+          if [ "$RUNNER_OS" = "macOS" ]; then cp installer/README_mac.txt "$OUT/README.txt"; else cp installer/README.txt "$OUT/"; fi
           cp docs/manual.html "$OUT/User Manual.html"
           cp docs/handbuch.html "$OUT/Benutzerhandbuch.html"
+          cp -R presets "$OUT/Presets"
           cp -R "$A/VST3/gensexuell.vst3" "$A/CLAP/gensexuell.clap" "$A/LV2/gensexuell.lv2" "$OUT/"
           if [ "$RUNNER_OS" = "macOS" ]; then
             cp -R "$A/AU/gensexuell.component" "$A/Standalone/gensexuell.app" "$OUT/"
@@ -86,7 +119,8 @@ jobs:
             for b in "$OUT/gensexuell.vst3" "$OUT/gensexuell.clap" "$OUT/gensexuell.component" "$OUT/gensexuell.app"; do
               codesign --force --deep --sign - "$b"
             done
-            ditto -c -k --keepParent "$OUT" "$OUT.zip"
+            sh installer/make-pkg.sh "$OUT" "$VERSION" "$OUT.pkg"
+            cp installer/README_mac.txt "gensexuell-beta-${VERSION}-README-mac.txt"
           else
             cp "$A/Standalone/gensexuell.exe" "$OUT/"
             7z a -bd "$OUT.zip" "$OUT" > /dev/null
@@ -106,7 +140,7 @@ jobs:
             echo "A synthesizer you grow from a seed. Runs fully local: no cloud, no account, no internet connection."
             echo
             echo "**Windows:** run \`gensexuell-beta-${VERSION}-win64-setup.exe\`. The beta is not code-signed yet: if SmartScreen appears, click *More info*, then *Run anyway*."
-            echo "**macOS:** \`gensexuell-beta-${VERSION}-macos-universal.zip\`, see the README. The macOS build has not been tested by hand yet."
+            echo "**macOS (Intel + Apple Silicon):** run \`gensexuell-beta-${VERSION}-macos-universal.pkg\`. It installs the app, VST3, AU, CLAP and LV2 and copies the presets to Documents/Seedling/Presets (your own files there are never overwritten). The beta is not notarized yet: if macOS says it cannot be opened, click *Done*, then *Open Anyway* in System Settings → Privacy & Security (macOS 13 or older: right-click → *Open*). Details in \`gensexuell-beta-${VERSION}-README-mac.txt\`."
             echo
             echo "User manual: https://beatsex.github.io/gensexuell/manual.html · Handbuch: https://beatsex.github.io/gensexuell/handbuch.html"
             echo
@@ -131,5 +165,7 @@ jobs:
           fail_on_unmatched_files: false
           files: |
             ${{ env.PACKAGE }}.zip
+            ${{ env.PACKAGE }}.pkg
+            *-README-mac.txt
             *-setup.exe
             *-source.zip
