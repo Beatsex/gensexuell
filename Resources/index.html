@@ -39,7 +39,7 @@ header{display:grid;grid-template-columns:260px minmax(0,1fr) 340px;border-botto
 .topActions #bSow{border-right:0;background:var(--ink);color:var(--pink);font-size:13px;font-weight:600;letter-spacing:.22em}
 .topActions #bSow:active{background:#333}
 
-.menu{inset:auto;margin:8px 0 0 -16px;padding:6px 0;min-width:200px;max-height:80vh;overflow:auto;
+.menu{inset:auto;margin:8px 0 0 -16px;padding:6px 0;min-width:200px;max-height:calc(80vh / var(--z,1));overflow:auto;
   border:1.5px solid var(--ink);color:var(--ink);background:var(--glass);-webkit-backdrop-filter:blur(18px) saturate(1.5);backdrop-filter:blur(18px) saturate(1.5);box-shadow:0 18px 40px #0000001f;
   transform-origin:top left;opacity:0;transform:translateY(-6px) scale(.98);
   transition:opacity .18s,transform .3s cubic-bezier(.3,1.5,.5,1),display .3s allow-discrete,overlay .3s allow-discrete}
@@ -52,6 +52,9 @@ header{display:grid;grid-template-columns:260px minmax(0,1fr) 340px;border-botto
 .menu .sub{padding:6px 16px 2px;font:400 10px 'JetBrains Mono',monospace;color:var(--mute)}
 .menu .row{display:flex}
 .menu .row button{justify-content:center;padding:8px 6px}
+/* WebKit without popovers (macOS before Safari 17): see "popover fallback" in the script */
+.noPopover .menu{position:fixed;z-index:20;display:none}
+.noPopover .menu.open{display:block;opacity:1;transform:none}
 #mainMenu{position-anchor:--burger;top:anchor(bottom);left:anchor(left);margin:0}
 #patchMenu{position-anchor:--patch;top:anchor(bottom);left:anchor(left)}
 
@@ -705,6 +708,27 @@ function applyPatch(p,path=''){
 // ================================================================ host bridge
 // inside the JUCE plugin the C++ engine makes the sound; without it this page is a silent preview of the UI
 const HOST=window.__JUCE__?.backend;
+// popover fallback: the plugin uses the system's WebKit on macOS, and before Safari 17 it has no popovers. There the
+// closed menus would be laid out as plain blocks and push the header apart
+const NO_POPOVER=!('popover' in HTMLElement.prototype);
+if(NO_POPOVER){
+  document.documentElement.classList.add('noPopover');
+  let open=null,opener=null;
+  const hide=m=>{m.classList.remove('open');if(open===m)open=opener=null};
+  const show=(m,btn)=>{
+    if(open)hide(open);
+    document.body.append(m); // out of the panels, which clip it and (backdrop-filter) would be what position:fixed refers to
+    m.dispatchEvent(Object.assign(new Event('beforetoggle'),{newState:'open'}));
+    m.classList.add('open');open=m;opener=btn;
+  };
+  HTMLElement.prototype.hidePopover=function(){hide(this)};
+  addEventListener('click',e=>{
+    const b=e.target.closest?.('[popovertarget]');if(!b||e.defaultPrevented)return;
+    const m=document.getElementById(b.getAttribute('popovertarget'));m===open?hide(m):show(m,b);
+  });
+  addEventListener('pointerdown',e=>{if(open&&!open.contains(e.target)&&!opener.contains(e.target))hide(open)},true);
+  addEventListener('keydown',e=>{if(open&&e.key==='Escape'){const b=opener;hide(open);b.focus();e.preventDefault()}},true);
+}
 if(HOST)document.documentElement.classList.add('host');
 const pending=new Map();let callId=0;
 HOST?.addEventListener('__juce__complete',({promiseId,result})=>{pending.get(promiseId)?.(result);pending.delete(promiseId)});
@@ -913,7 +937,15 @@ mkSelect($('fxSelects'),'fxType','',['OFF','MOSAIC','CLOUD','SHARD','TAP']);
 mkSelect($('fxSelects'),'fxVariant','',()=>FX_VARIANTS[S.fxType]);
 function anchorFallback(menu,btn){
   if(CSS.supports('anchor-name','--a'))return;
-  const r=btn.getBoundingClientRect();Object.assign(menu.style,{position:'fixed',top:r.bottom+6+'px',left:r.left+'px'});
+  // k: rect units per CSS px. Newer engines return rects with the page zoom applied, older ones without
+  const f=document.querySelector('.frame'),fr=f.getBoundingClientRect(),k=fr.width/f.offsetWidth,r=btn.getBoundingClientRect();
+  const top=r.bottom/k+6,left=r.left/k;
+  Object.assign(menu.style,{position:'fixed',top:top+'px',left:left+'px'});
+  requestAnimationFrame(()=>{ // now it has a size: keep it inside the window
+    const cs=getComputedStyle(menu),mt=parseFloat(cs.marginTop)||0,ml=parseFloat(cs.marginLeft)||0;
+    menu.style.top=Math.max(0,Math.min(top,fr.bottom/k-menu.offsetHeight-mt-6))+'px';
+    menu.style.left=Math.max(0,Math.min(left,fr.right/k-menu.offsetWidth-ml-6))+'px';
+  });
 }
 
 // ================================================================ hud + frame
@@ -1506,7 +1538,7 @@ addEventListener('keyup',e=>{const i=KB.indexOf(e.key.toLowerCase());if(i>=0)not
 // (keeping our Ctrl shortcuts). Not while typing, in a dialog or menu, or when the computer keys play the branches
 const TYPING='input[type=text],input[type=search],input[type=number],textarea,select,[contenteditable]';
 function keyboardToHost(){
-  if(!HOST||S.midi.computerKeys||document.querySelector('dialog[open],:popover-open'))return;
+  if(!HOST||S.midi.computerKeys||document.querySelector(NO_POPOVER?'dialog[open],.menu.open':'dialog[open],:popover-open'))return;
   const a=document.activeElement;if(a?.matches?.(TYPING))return;
   a?.blur?.();native('hostFocus');
 }

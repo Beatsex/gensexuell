@@ -64,7 +64,7 @@ target_include_directories(EngineTest PRIVATE Source)
 add_executable(DatasetGen tools/DatasetGen.cpp)
 target_include_directories(DatasetGen PRIVATE Source)
 
-add_executable(Bench tools/Bench.cpp) # speed check, not run in CI
+add_executable(Bench tools/Bench.cpp) # speed check; CI compiles it on its own
 target_include_directories(Bench PRIVATE Source)
 
 enable_testing()

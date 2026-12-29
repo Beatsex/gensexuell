@@ -64,6 +64,33 @@ int main()
     check (near (g.off[11], -0.1063488f), "branch offsets match JS");
     check (near (freshLens (0x5EED1E55u)[1], 0.2702775f), "freshLens matches JS");
 
+    // ---- the voice's fast maths against the library
+    {
+        double e2 = 0, sn = 0, tn = 0, th = 0;
+        for (int i = 0; i <= 20000; ++i)
+        {
+            const double u = i / 20000.0;
+            const float x = float (u * 40 - 20), ph = float (u), w = float (u * 0.4499 + 1e-4);
+            e2 = std::max (e2, std::abs (fast::exp2 (x) / std::exp2 (double (x)) - 1));
+            sn = std::max (sn, std::abs (fast::sinTurn (ph) - std::sin (2 * 3.14159265358979323846 * double (ph))));
+            tn = std::max (tn, std::abs (fast::tanPi (w) / std::tan (3.14159265358979323846 * double (w)) - 1));
+            th = std::max (th, std::abs (fast::tanh (x) - std::tanh (double (x))));
+        }
+        std::printf ("fast maths, largest error: exp2 %.2g, sin %.2g, tan %.2g, tanh %.2g\n", e2, sn, tn, th);
+        check (e2 < 5e-7 && sn < 5e-7 && tn < 1e-6 && th < 1e-6, "fast maths matches the library");
+        check (fast::exp2 (0) == 1 && fast::exp2 (3) == 8 && fast::tanh (100) <= 1 && fast::exp2 (1e9f) > 0, "fast maths at its edges");
+        const volatile float tiny = 1e-38f;
+        { const fast::NoDenormals off; }
+        check (tiny * 0.01f > 0, "NoDenormals restores the thread's setting");
+    }
+
+    // ---- half-band decimator: passes a constant at its level, removes the top of the band
+    {
+        HalfBand dc, ny;
+        for (int i = 0; i < 128; ++i) { dc.push (1); ny.push (i % 2 ? 1.0f : -1.0f); }
+        check (near (dc.out(), 1, 1e-5f) && std::abs (ny.out()) < 1e-3f, "half-band filter: unity at 0 Hz, silent at the top");
+    }
+
     // ---- wave morph: sine 0, saw 0.57, square 0.81, pulse 1 (width 12.5 %)
     {
         float sn, cs;

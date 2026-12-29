@@ -1,5 +1,6 @@
 // gensexuell voice engine: plain C++ (no JUCE), shared by the plugin, the tests and the dataset generator.
 #pragma once
+#include "FastMath.h"
 #include <algorithm>
 #include <array>
 #include <bitset>
@@ -384,17 +385,34 @@ inline const std::array<float, 63> halfBandTaps = [] {
     for (auto& x : t) x = float (x / sum);
     return t;
 }();
+inline const std::array<float, 32> halfBandEven = [] {
+    std::array<float, 32> t {};
+    for (size_t i = 0; i < t.size(); ++i) t[i] = halfBandTaps[2 * i];
+    return t;
+}();
+// The other odd taps are zero, so the input splits in two: every second sample meets the 32 even taps, the ones between
+// only the middle tap. Each half lies in one piece in memory, which lets the compiler use SIMD (NEON, SSE)
 struct HalfBand
 {
-    float buf[126] {};
-    int pos = 0;
-    void push (float v) { buf[pos] = buf[pos + 63] = v; pos = pos == 62 ? 0 : pos + 1; }
+    static constexpr int N = 32;
+    float even[2 * N] {}, odd[N / 2] {};
+    int pos = 0, oddPos = 0;
+    bool second = false;
+    void push (float v)
+    {
+        if (second) { even[pos] = even[pos + N] = v; pos = (pos + 1) & (N - 1); }
+        else        { odd[oddPos] = v; oddPos = (oddPos + 1) & (N / 2 - 1); }
+        second = ! second;
+    }
+    // after every second push
     float out() const
     {
-        const float* x = buf + pos;
-        float y = halfBandTaps[31] * x[31];
-        for (int i = 0; i < 63; i += 2) y += halfBandTaps[size_t (i)] * x[i]; // the other odd taps are zero
-        return y;
+        const float* x = even + pos;
+        const float* h = halfBandEven.data();
+        float sum[8] {};
+        for (int i = 0; i < N; i += 8)
+            for (int j = 0; j < 8; ++j) sum[j] += h[i + j] * x[i + j];
+        return halfBandTaps[31] * odd[oddPos] + ((sum[0] + sum[4]) + (sum[1] + sum[5])) + ((sum[2] + sum[6]) + (sum[3] + sum[7]));
     }
 };
 
@@ -573,6 +591,8 @@ public:
         const float fmIndex = std::pow (clamp01 (p[fm] + live.fmAdd), 2.0f) * 10;
         const float lfoA = clamp01 (p[lfoAmt] + live.lfoAdd), lfoCents = lfoA * lfoA * 100 * (1 - trem) * (1 - 0.5f * lfoBal), tremDepth = lfoA * trem * 0.5f * (1 + 0.5f * lfoBal);
         const float fltT = p[fltType];
+        const float tuneOct = std::log2 (masterTune), perSr = 1 / sr;
+        const float fcMul = keyFixed * 0.5f * cutoffMul * live.filterMul, fcMax = 0.45f * sr;
         // pan glides to its target over the block, so a moving control does not click
         const float glStep = (gl - glNow) / float (n), grStep = (gr - grNow) / float (n);
 
@@ -604,14 +624,14 @@ public:
 
             semi += (targetSemi - semi) * glideCoef;
             const float lfoFade = lfoDelayS > 0 ? std::min (1.0f, tAll / lfoDelayS) : 1.0f;
-            const float lfo = (std::sin (2 * PI * phL) * (1 - shMix) + shHold * shMix) * lfoFade;
+            const float lfo = (fast::sinTurn (phL) * (1 - shMix) + shHold * shMix) * lfoFade;
             const float cents = (semi - 69) * 100 + tune + pitchACents + sweep * mod * modScale + lfo * lfoCents + live.bendSemis * 100;
-            const float f = masterTune * std::exp2 (cents / 1200);
+            const float oct = cents / 1200, f = masterTune * fast::exp2 (oct);
 
             const float b = lookup (tb, phB);
-            phA = wrap (phA + (f + fmIndex * (1 + fmModAmt * mod) * f * ratio * (0.3f + 0.7f * mod * modScale) * b) / sr);
-            phB = wrap (phB + f * ratio * (1 + modBAmt * mod * 0.15f) * std::exp2 (shB * holdBAmt / 12.0f) / sr);
-            phS = wrap (phS + f * 0.5f / sr);
+            phA = wrap (phA + (f + fmIndex * (1 + fmModAmt * mod) * f * ratio * (0.3f + 0.7f * mod * modScale) * b) * perSr);
+            phB = wrap (phB + f * ratio * (1 + modBAmt * mod * 0.15f) * (holdBAmt > 0 ? fast::exp2 (shB * holdBAmt / 12.0f) : 1.0f) * perSr);
+            phS = wrap (phS + f * 0.5f * perSr);
             const float phLNext = wrap (phL + lfoHz / sr);
             if ((shMix > 0 || holdBAmt > 0) && phLNext < phL)
             {
@@ -627,36 +647,37 @@ public:
 
             const float a = lookup (ta, phA);
             const float mixB = clamp01 (p[mix] + mixModAmt * mod * 0.5f), mixA = 1 - mixB; // expansion gene: mix can follow the mod envelope
-            const float x = (a * mixA + b * mixB) * (1 - ringAmt) + a * b * ringAmt + subAmt * std::sin (2 * PI * phS) + noiseAmt * nz + noiseBAmt * nz * mixB;
+            const float x = (a * mixA + b * mixB) * (1 - ringAmt) + a * b * ringAmt + subAmt * fast::sinTurn (phS) + noiseAmt * nz + noiseBAmt * nz * mixB;
 
-            const float base = std::pow (f, keyAmt) * keyFixed * 0.5f * cutoffMul;
-            const float fc = std::clamp (base * std::exp2 (fltEnv6 * mod * modScale) * live.filterMul, 20.0f, 0.45f * sr);
+            // f to the power of keyAmt and the envelope's octaves in one exponent
+            const float fc = std::clamp (fcMul * fast::exp2 (keyAmt * (oct + tuneOct) + fltEnv6 * mod * modScale), 20.0f, fcMax);
+            const float g1 = fast::tanPi (fc * perSr);
             float lp, bp, hp;
-            f1.process (x, std::tan (PI * fc / sr), k, lp, bp, hp);
+            f1.process (x, g1, k, lp, bp, hp);
             // filter type morphs band-pass (0) -> serial low-pass (1/3) -> parallel low-pass (2/3) -> notch (1)
-            const float g1 = std::tan (PI * fc / sr), seg = std::min (fltT * 3, 2.999f), u = seg - std::floor (seg);
+            const float seg = std::min (fltT * 3, 2.999f), u = seg - std::floor (seg);
             float serial = 0, parallel = 0;
             if (seg < 2) { float l, b2, h; f3.process (lp, g1, 1.414f, l, b2, h); serial = l; }    // second stage flat (no extra peak): 24 dB/oct
-            if (seg >= 1) { float l, b2, h; f4.process (x, std::tan (PI * std::min (fc * 2, 0.45f * sr) / sr), k, l, b2, h); parallel = 0.5f * (lp + l); } // second peak an octave up
+            if (seg >= 1) { float l, b2, h; f4.process (x, fast::tanPi (std::min (fc * 2, fcMax) * perSr), k, l, b2, h); parallel = 0.5f * (lp + l); } // second peak an octave up
             float y = seg < 1 ? bp * k * (1 - u) + serial * u
                     : seg < 2 ? serial * (1 - u) + parallel * u
                               : parallel * (1 - u) + (lp + hp) * u;
             if (spreadAmt > 0.01f)
             {
                 float lp2, bp2, hp2;
-                f2.process (x, std::tan (PI * std::min (fc * spreadMul, 0.45f * sr) / sr), k, lp2, bp2, hp2);
+                f2.process (x, fast::tanPi (std::min (fc * spreadMul, fcMax) * perSr), k, lp2, bp2, hp2);
                 y += bp2 * k * spreadAmt;
             }
             if (driveGain > 1)
             {
                 // ponytail: oversampled by OS only; at full fold on very high notes some aliasing is left, raise OS_STAGES if audible
-                const float sat = std::tanh (y * driveGain);
-                y = (foldAmt > 0 ? sat + foldAmt * (std::sin (y * driveGain * 1.5f) - sat) : sat) / driveRoot;
+                const float sat = fast::tanh (y * driveGain);
+                y = (foldAmt > 0 ? sat + foldAmt * (fast::sinTurn (wrap (y * driveGain * 1.5f / (2 * PI))) - sat) : sat) / driveRoot;
             }
             if (shaperAmt > 0.001f)
-                y = std::tanh (y * (1 + shaperAmt * 3)); // expansion gene: extra wave shaping
+                y = fast::tanh (y * (1 + shaperAmt * 3)); // expansion gene: extra wave shaping
 
-            const float out = y * amp * fade * (1 - tremDepth * (1 + std::sin (2 * PI * phL)));
+            const float out = y * amp * fade * (1 - tremDepth * (1 + fast::sinTurn (phL)));
             ++t;
             ++tAll;
             // decimate back to the host rate: every stage keeps every second sample
@@ -891,6 +912,7 @@ inline Genome defaultGenome (uint32_t seed)
 // renders one note of one branch, mono, no master effects
 inline std::vector<float> renderNote (const Genome& g, Controls c, int branch, int midi, float seconds, float sampleRate, float holdSeconds = -1)
 {
+    const fast::NoDenormals noDenormals;
     Engine e;
     e.prepare (sampleRate);
     Settings s;

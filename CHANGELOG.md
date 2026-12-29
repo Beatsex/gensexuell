@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- Faster voices, most of all on Apple Silicon: pitch, filters, LFO, saturation and the decimation filter inside each voice no longer call the maths library for every sample. The sound stays the same (the difference is around 90 dB below the note on typical patches).
+- Sound → seed and text → seed no longer slow down on the quiet ends of notes (denormal numbers).
+- Fixed: on Macs whose system WebKit is older than Safari 17, the header was empty, its contents lay across the seed wheel, a grey shadow covered the right side and the menus did not open.
+- Fixed: in an enlarged window the long menus reached past the bottom edge, so their last entries could not be reached.
+
 ## 0.5.1
 
 - Sliders act in real time: moving ATONALITY, a gene, a branch length, MORPH, TUNING, the mod wheel or DAW automation changes the notes that are already sounding, not only the next one. Envelopes, phases and filters carry on, so nothing restarts or clicks.
