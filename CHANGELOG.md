@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Releases get their title and notes automatically: the install notes plus that version's section of this changelog.
+
 ## 0.5.2
 
 - Voices use less CPU: 32 voices render about 20 % faster on Apple Silicon and more than that on Intel. Pitch, filters, LFO, saturation and the decimation filter inside each voice no longer call the maths library for every sample. The sound stays the same (the difference is around 90 dB below the note on typical patches).
