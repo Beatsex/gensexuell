@@ -1,7 +1,8 @@
-// Speed check for the voice engine and the sound -> seed search's inner loop; not part of CI.
+// Speed check for the voice engine and the sound -> seed search's inner loop. CI runs it on Apple Silicon, against main.
 // Prints the realtime factor of 32 held voices (normal and low CPU mode) and the time of 50 patchFeatures calls.
 #include "Analysis.h"
 #include "Transcribe.h"
+#include "FastMath.h"
 #include <chrono>
 #include <cstdio>
 
@@ -33,6 +34,7 @@ static double voices (bool lowCpu)
 
 int main()
 {
+    const fast::NoDenormals noDenormals; // as in the plugin's audio callback
     std::printf ("32 voices, normal:  %.2fx realtime\n", voices (false));
     std::printf ("32 voices, low CPU: %.2fx realtime\n", voices (true));
     const auto t0 = std::chrono::steady_clock::now();

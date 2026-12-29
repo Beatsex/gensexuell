@@ -73,6 +73,16 @@ jobs:
       - name: Test
         run: ctest --test-dir build -C Release --output-on-failure
 
+      # both versions with this commit's benchmark, taking turns; information only, a shared runner is too noisy for a limit
+      - name: Speed on Apple Silicon against main
+        if: runner.os == 'macOS'
+        run: |
+          git fetch --depth 1 origin main
+          mkdir -p bench/main && git archive FETCH_HEAD Source | tar -x -C bench/main
+          clang++ -std=c++20 -O3 -Ibench/main/Source -ISource -o bench/old tools/Bench.cpp
+          clang++ -std=c++20 -O3 -ISource -o bench/new tools/Bench.cpp
+          for i in 1 2 3; do echo "== main"; bench/old; echo "== this commit"; bench/new; done
+
       - name: Validate AU
         if: runner.os == 'macOS'
         run: |
