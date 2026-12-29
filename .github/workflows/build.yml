@@ -2,16 +2,26 @@
 # A tag push (or a manual run with a release tag) attaches the Windows zip, the installers (setup.exe, macOS .pkg)
 # and the source zip to that tag's GitHub release
 # (a draft is created if none exists); other runs only build and test, they store nothing.
+# A branch is built once, by its pull request (which tests it merged into main); a release is built again by its tag.
 name: build
 
 on:
   push:
+    tags: ["v*"]
   pull_request:
+    paths-ignore: # nothing here is compiled or tested
+      - "**.md"
+      - "docs/**"
   workflow_dispatch:
     inputs:
       release_tag:
         description: "Attach the files to the release of this tag (e.g. v0.2.0); empty = build and test only"
         required: false
+
+# a new push to a pull request stops the run of the push before it; tag and manual runs are never stopped
+concurrency:
+  group: build-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
   contents: write # release assets
